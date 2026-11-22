@@ -53,12 +53,25 @@ def black_scholes_gamma(spot: float, strike: float, iv: float, years: float, rat
 
 def _zero_crossing(points: list[ProfilePoint], reference: float) -> float | None:
     crossings: list[float] = []
-    for left, right in zip(points, points[1:]):
-        if left.net_gex == 0:
-            crossings.append(left.spot)
-        elif left.net_gex * right.net_gex < 0:
-            weight = abs(left.net_gex) / (abs(left.net_gex) + abs(right.net_gex))
-            crossings.append(left.spot + (right.spot - left.spot) * weight)
+    previous_nonzero: ProfilePoint | None = None
+    zero_points: list[ProfilePoint] = []
+    for point in points:
+        if point.net_gex == 0:
+            zero_points.append(point)
+            continue
+        if previous_nonzero and previous_nonzero.net_gex * point.net_gex < 0:
+            if zero_points:
+                crossings.extend(zero.spot for zero in zero_points)
+            else:
+                weight = abs(previous_nonzero.net_gex) / (
+                    abs(previous_nonzero.net_gex) + abs(point.net_gex)
+                )
+                crossings.append(
+                    previous_nonzero.spot
+                    + (point.spot - previous_nonzero.spot) * weight
+                )
+        previous_nonzero = point
+        zero_points = []
     return min(crossings, key=lambda value: abs(value - reference)) if crossings else None
 
 

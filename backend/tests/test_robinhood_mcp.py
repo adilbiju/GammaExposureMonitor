@@ -1,12 +1,15 @@
+import asyncio
 import sys
 import unittest
 from datetime import date, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
 from app.providers.robinhood_mcp import RobinhoodMcpProvider, _active_expirations
+from app.providers.mcp_gateway import McpGateway
 
 
 class FakeGateway:
@@ -157,7 +160,9 @@ class RobinhoodMcpProviderTests(unittest.IsolatedAsyncioTestCase):
         self.provider = RobinhoodMcpProvider(self.gateway)
 
     async def test_paginates_instruments_and_merges_only_live_quote_records(self):
-        snapshot = await self.provider.snapshot("SPY")
+        with patch("app.providers.robinhood_mcp.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 11, 16, tzinfo=timezone.utc)
+            snapshot = await self.provider.snapshot("SPY")
 
         self.assertEqual(snapshot.spot, 740)
         self.assertEqual(snapshot.previous_close, 735)
@@ -188,6 +193,24 @@ class RobinhoodMcpProviderTests(unittest.IsolatedAsyncioTestCase):
                 "cursor": "page-2",
             },
         )
+
+    async def test_oauth_error_ends_discovery_and_records_failure(self):
+        gateway = McpGateway(SimpleNamespace(token_store_path=Path("unused")))
+
+        async def wait_for_callback(_operation):
+            await gateway._redirect_handler("https://example.com/authorize")
+            await gateway._callback_handler()
+
+        gateway._with_client = wait_for_callback
+        discovery = asyncio.create_task(gateway._discover())
+        await asyncio.sleep(0)
+
+        gateway.reject_callback("access_denied")
+
+        with self.assertRaisesRegex(RuntimeError, "OAuth authorization failed: access_denied"):
+            await discovery
+        self.assertFalse(gateway.connected)
+        self.assertEqual(gateway.last_error, "OAuth authorization failed: access_denied")
 
     async def test_index_quote_uses_index_id_and_live_value(self):
         spot, previous_close = await self.provider._index_quote(

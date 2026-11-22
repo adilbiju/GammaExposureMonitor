@@ -74,17 +74,25 @@ class McpGateway:
         return self._connect_task is not None and not self._connect_task.done()
 
     async def _redirect_handler(self, authorization_url: str) -> None:
+        if self._callback_future is None:
+            self._callback_future = asyncio.get_running_loop().create_future()
         self.authorization_url = authorization_url
         self._authorization_ready.set()
 
     async def _callback_handler(self) -> AuthorizationCodeResult:
-        loop = asyncio.get_running_loop()
-        self._callback_future = loop.create_future()
+        if self._callback_future is None:
+            self._callback_future = asyncio.get_running_loop().create_future()
         return await self._callback_future
 
     def submit_callback(self, code: str, state: str, iss: str | None = None) -> None:
         if self._callback_future and not self._callback_future.done():
             self._callback_future.set_result(AuthorizationCodeResult(code=code, state=state, iss=iss))
+
+    def reject_callback(self, error: str) -> None:
+        if self._callback_future and not self._callback_future.done():
+            self._callback_future.set_exception(
+                RuntimeError(f"OAuth authorization failed: {error}")
+            )
 
     def _oauth_provider(self) -> OAuthClientProvider:
         return OAuthClientProvider(
@@ -133,6 +141,7 @@ class McpGateway:
         if self.connecting:
             return self.authorization_url
         self._authorization_ready.clear()
+        self._callback_future = None
         self.authorization_url = None
         self._connect_task = asyncio.create_task(self._discover())
         done, _ = await asyncio.wait(

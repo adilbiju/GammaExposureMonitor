@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CircleAlert, Link2, LoaderCircle, RefreshCw, Search, Unplug } from "lucide-react";
 import Plot from "react-plotly.js";
 import { connectMcp, disconnectMcp, getGex, getStatus } from "./api";
@@ -66,6 +66,7 @@ export default function App() {
   const [tableQuery, setTableQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState<"call" | "put">("call");
   const [chainExpiration, setChainExpiration] = useState("");
+  const loadRequestId = useRef(0);
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -79,16 +80,19 @@ export default function App() {
   }, []);
 
   const loadData = useCallback(async (ticker = symbol, expirations = selectedExpirations, silent = false) => {
+    const requestId = ++loadRequestId.current;
     if (!silent) setLoading(true);
     setError(null);
     try {
       const result = await getGex(ticker, expirations.length ? expirations : undefined);
+      if (requestId !== loadRequestId.current) return;
       setData(result);
       if (!expirations.length) setSelectedExpirations(result.selected_expirations);
     } catch (cause) {
+      if (requestId !== loadRequestId.current) return;
       setError(cause instanceof Error ? cause.message : "Unable to load GEX data.");
     } finally {
-      setLoading(false);
+      if (requestId === loadRequestId.current) setLoading(false);
     }
   }, [selectedExpirations, symbol]);
 
@@ -113,6 +117,10 @@ export default function App() {
         window.clearInterval(timer);
         setConnecting(false);
         void loadData(symbol, [], false);
+      } else if (next && !next.connecting) {
+        window.clearInterval(timer);
+        setConnecting(false);
+        setError(next.detail || "Robinhood connection failed.");
       }
     }, 1200);
     return () => window.clearInterval(timer);
@@ -173,9 +181,11 @@ export default function App() {
   };
 
   const handleDisconnect = async () => {
+    loadRequestId.current += 1;
     const next = await disconnectMcp();
     setStatus(next);
     setData(null);
+    setLoading(false);
   };
 
   const activeChainExpiration = data?.selected_expirations.includes(chainExpiration)

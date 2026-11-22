@@ -71,6 +71,7 @@ async def mcp_callback(request: Request) -> HTMLResponse:
     iss = request.query_params.get("iss")
     error = request.query_params.get("error")
     if error:
+        gateway.reject_callback(error)
         return HTMLResponse(f"<h1>Robinhood authorization failed</h1><p>{error}</p>", status_code=400)
     if not code or not state:
         return HTMLResponse("<h1>Missing OAuth callback parameters</h1>", status_code=400)

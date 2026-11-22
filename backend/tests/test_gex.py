@@ -5,8 +5,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
-from app.calculations.gex import calculate_gex, contract_gex
-from app.models import MarketSnapshot, OptionContract
+from app.calculations.gex import _zero_crossing, calculate_gex, contract_gex
+from app.models import MarketSnapshot, OptionContract, ProfilePoint
 
 
 class GexCalculationTests(unittest.TestCase):
@@ -28,6 +28,23 @@ class GexCalculationTests(unittest.TestCase):
         expected = 0.01 * 100 * 100 * 600 * 600 * 0.01
         self.assertAlmostEqual(contract_gex(call, 600), expected)
         self.assertAlmostEqual(contract_gex(put, 600), -expected)
+
+    def test_zero_crossing_requires_a_sign_change(self):
+        flat = [ProfilePoint(spot=spot, net_gex=0) for spot in (99, 100, 101)]
+        same_sign = [
+            ProfilePoint(spot=99, net_gex=10),
+            ProfilePoint(spot=100, net_gex=0),
+            ProfilePoint(spot=101, net_gex=20),
+        ]
+        crossing = [
+            ProfilePoint(spot=99, net_gex=-10),
+            ProfilePoint(spot=100, net_gex=0),
+            ProfilePoint(spot=101, net_gex=20),
+        ]
+
+        self.assertIsNone(_zero_crossing(flat, 100))
+        self.assertIsNone(_zero_crossing(same_sign, 100))
+        self.assertEqual(_zero_crossing(crossing, 100), 100)
 
     def test_aggregation_and_walls(self):
         snapshot = MarketSnapshot(
