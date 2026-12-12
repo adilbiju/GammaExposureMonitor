@@ -67,7 +67,7 @@ export interface GexResponse {
 }
 
 export interface ConnectionStatus {
-  mode: "demo" | "mcp";
+  mode: "mcp";
   connected: boolean;
   connecting: boolean;
   authorization_url: string | null;

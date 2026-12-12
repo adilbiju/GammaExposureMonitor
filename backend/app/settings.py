@@ -11,7 +11,6 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    data_mode: str = "demo"
     mcp_server_url: str = "https://agent.robinhood.com/mcp/trading"
     mcp_redirect_uri: str = "http://127.0.0.1:8000/api/mcp/callback"
     mcp_token_store: str = ".data/robinhood-oauth.json"

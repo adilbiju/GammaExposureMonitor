@@ -8,14 +8,12 @@ from fastapi.responses import HTMLResponse
 
 from app.calculations.gex import calculate_gex
 from app.models import ConnectionStatus, GexResponse
-from app.providers.demo import DemoProvider
 from app.providers.mcp_gateway import McpGateway
 from app.providers.robinhood_mcp import RobinhoodMcpProvider
 from app.settings import get_settings
 
 settings = get_settings()
 gateway = McpGateway(settings)
-demo_provider = DemoProvider()
 mcp_provider = RobinhoodMcpProvider(gateway)
 
 app = FastAPI(title="GEX Monitor API", version="0.1.0")
@@ -30,18 +28,12 @@ app.add_middleware(
 
 @app.get("/api/health")
 async def health() -> dict[str, str]:
-    return {"status": "ok", "mode": settings.data_mode}
+    return {"status": "ok", "mode": "mcp"}
 
 
 @app.get("/api/status", response_model=ConnectionStatus)
 async def connection_status() -> ConnectionStatus:
     await gateway.refresh_status()
-    if settings.data_mode.lower() == "demo":
-        return ConnectionStatus(
-            mode="demo",
-            connected=True,
-            detail="Using deterministic demo data. Set DATA_MODE=mcp to connect Robinhood.",
-        )
     return ConnectionStatus(
         mode="mcp",
         connected=gateway.connected,
@@ -55,8 +47,6 @@ async def connection_status() -> ConnectionStatus:
 
 @app.post("/api/mcp/connect", response_model=ConnectionStatus)
 async def connect_mcp() -> ConnectionStatus:
-    if settings.data_mode.lower() != "mcp":
-        raise HTTPException(status_code=409, detail="Set DATA_MODE=mcp in .env and restart the backend.")
     try:
         await gateway.start_connection()
     except Exception as exc:
@@ -96,9 +86,8 @@ async def gex(
     symbol: str = Query(default="SPY", min_length=1, max_length=8, pattern=r"^[A-Za-z.]+$"),
     expirations: list[date] | None = Query(default=None),
 ) -> GexResponse:
-    provider = demo_provider if settings.data_mode.lower() == "demo" else mcp_provider
     try:
-        snapshot = await provider.snapshot(symbol.upper(), expirations)
+        snapshot = await mcp_provider.snapshot(symbol.upper(), expirations)
         return calculate_gex(snapshot, expirations, settings.risk_free_rate)
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc

@@ -87,7 +87,7 @@ class GexResponse(BaseModel):
 
 
 class ConnectionStatus(BaseModel):
-    mode: Literal["demo", "mcp"]
+    mode: Literal["mcp"]
     connected: bool
     connecting: bool = False
     authorization_url: str | None = None

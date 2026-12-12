@@ -1,13 +1,15 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CircleAlert, Link2, LoaderCircle, RefreshCw, Search, Unplug } from "lucide-react";
+import type { Layout } from "plotly.js";
 import Plot from "react-plotly.js";
 import { connectMcp, disconnectMcp, getGex, getStatus } from "./api";
 import type { ConnectionStatus, ContractExposure, GexResponse } from "./types";
 
-const CALL_COLOR = "#4f9fe8";
-const PUT_COLOR = "#e1685c";
-const SPOT_COLOR = "#42c6b7";
-const GRID_COLOR = "#252b33";
+const CALL_COLOR = "#61a9e5";
+const PUT_COLOR = "#e77f78";
+const SPOT_COLOR = "#a5e5c9";
+const GRID_COLOR = "#272e36";
+const CHART_MONO = "DM Mono, monospace";
 const DISPLAY_MONEYNESS_RANGE = 0.10;
 
 const plotConfig = {
@@ -15,6 +17,24 @@ const plotConfig = {
   displaylogo: false,
   modeBarButtonsToRemove: ["lasso2d", "select2d", "autoScale2d"] as never,
 };
+
+const chartLayout: Partial<Layout> = {
+  autosize: true,
+  paper_bgcolor: "transparent",
+  plot_bgcolor: "transparent",
+  margin: { l: 64, r: 20, t: 16, b: 48 },
+  font: { color: "#a8b4c1", family: CHART_MONO, size: 11 },
+  hoverlabel: { bgcolor: "#202932", bordercolor: "#3b4855", font: { color: "#eff2f5", family: CHART_MONO } },
+  modebar: { bgcolor: "transparent", color: "#a8b4c1", activecolor: SPOT_COLOR },
+  showlegend: false,
+};
+
+const strikeAxis = { gridcolor: GRID_COLOR, zeroline: false, tickprefix: "$", nticks: 8, automargin: true };
+const exposureAxis = { gridcolor: GRID_COLOR, zerolinecolor: "#68747f", tickformat: "$.2s", nticks: 7, automargin: true };
+
+function chartMarker(value: number, color: string, dash: "dot" | "dash") {
+  return { type: "line" as const, x0: value, x1: value, y0: 0, y1: 1, yref: "paper" as const, line: { color, width: 1.5, dash } };
+}
 
 function compactMoney(value: number): string {
   const absolute = Math.abs(value);
@@ -38,8 +58,8 @@ function shortExpiry(value: string): string {
 function heatColor(value: number, maximum: number): string {
   if (!value || !maximum) return "rgba(255, 255, 255, 0.025)";
   const intensity = Math.min(1, Math.abs(value) / maximum);
-  const alpha = 0.12 + intensity * 0.7;
-  return value > 0 ? `rgba(31, 119, 170, ${alpha})` : `rgba(181, 68, 62, ${alpha})`;
+  const alpha = 0.10 + intensity * 0.52;
+  return value > 0 ? `rgba(53, 132, 203, ${alpha})` : `rgba(189, 67, 64, ${alpha})`;
 }
 
 function Stat({ label, value, subtext, tone }: { label: string; value: string; subtext?: string; tone?: "positive" | "negative" }) {
@@ -59,6 +79,7 @@ export default function App() {
   const [status, setStatus] = useState<ConnectionStatus | null>(null);
   const [selectedExpirations, setSelectedExpirations] = useState<string[]>([]);
   const [chartMode, setChartMode] = useState<"strikes" | "profile" | "heatmap">("strikes");
+  const [visibleSeries, setVisibleSeries] = useState({ call: true, put: true });
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [loading, setLoading] = useState(true);
   const [connecting, setConnecting] = useState(false);
@@ -261,192 +282,223 @@ export default function App() {
 
   const connected = Boolean(status?.connected);
   const positiveRegime = (data?.net_gex ?? 0) >= 0;
+  const heatmapColumns = ["104px", ...heatmap.expirations.map(() => "minmax(88px, 1fr)"), "112px"].join(" ");
 
   return (
     <div className="terminal-shell">
       <header className="app-header">
-        <div className="wordmark">GEX MONITOR</div>
+        <div className="wordmark">GEX Monitor</div>
         <div className="header-right">
-          <span className={`feed-status ${connected ? "online" : ""}`}>{status?.mode === "demo" ? "DEMO FEED" : connected ? "ROBINHOOD MCP" : "FEED OFFLINE"}</span>
-          {status?.mode === "mcp" && (connected ? (
-            <button className="text-action" onClick={handleDisconnect}><Unplug size={13} /> Disconnect</button>
+          {status && (connected ? (
+            <button className="text-action" onClick={handleDisconnect}><Unplug size={16} /> Disconnect</button>
           ) : (
             <button className="primary-action" onClick={handleConnect} disabled={connecting}>
-              {connecting ? <LoaderCircle className="spin" size={13} /> : <Link2 size={13} />}{connecting ? "Connecting" : "Connect feed"}
+              {connecting ? <LoaderCircle className="spin" size={16} /> : <Link2 size={16} />}{connecting ? "Connecting" : "Connect feed"}
             </button>
           ))}
         </div>
       </header>
 
-      {loading && data && (
-        <div className="update-indicator" role="status" aria-live="polite" aria-label={`Updating ${symbol} data`}>
-          <span>UPDATING {symbol}</span>
-          <span className="update-dots" aria-hidden="true"><i /><i /><i /></span>
-        </div>
-      )}
+      <main className="workspace" aria-label="Gamma exposure">
+        {connected && (
+          <section className="control-bar" aria-label="Market data controls">
+            <form className="symbol-control" onSubmit={submitSymbol}>
+              <label className="control-label" htmlFor="ticker-symbol">Symbol</label>
+              <div className="symbol-field">
+                <input id="ticker-symbol" value={symbolInput} onChange={(event) => setSymbolInput(event.target.value.toUpperCase())} maxLength={8} />
+                <button type="submit">Go</button>
+              </div>
+            </form>
 
-      <main className="workspace">
-        <section className="control-bar">
-          <form className="symbol-control" onSubmit={submitSymbol}>
-            <span className="control-label">Symbol</span>
-            <div className="symbol-field">
-              <input value={symbolInput} onChange={(event) => setSymbolInput(event.target.value.toUpperCase())} aria-label="Ticker symbol" maxLength={8} />
-              <button type="submit">GO</button>
+            <div className="quick-control">
+              <span className="control-label">Quick symbols</span>
+              <div className="button-group" role="group" aria-label="Quick symbols">
+                {["SPY", "QQQ", "IWM"].map((ticker) => <button key={ticker} className={symbol === ticker ? "active" : ""} aria-pressed={symbol === ticker} onClick={() => chooseSymbol(ticker)}>{ticker}</button>)}
+              </div>
             </div>
-          </form>
 
-          <div className="quick-control">
-            <span className="control-label">Quick</span>
-            <div className="button-group">
-              {["SPY", "QQQ", "IWM"].map((ticker) => <button key={ticker} className={symbol === ticker ? "active" : ""} onClick={() => chooseSymbol(ticker)}>{ticker}</button>)}
+            <div className="expiry-control">
+              <span id="expiry-label" className="control-label">Expirations</span>
+              <div className="expiry-list" role="group" aria-labelledby="expiry-label">
+                {data?.expirations.map((expiration) => (
+                  <label key={expiration} className={selectedExpirations.includes(expiration) ? "selected" : ""}>
+                    <input type="checkbox" checked={selectedExpirations.includes(expiration)} onChange={() => toggleExpiration(expiration)} />
+                    {shortExpiry(expiration)}
+                  </label>
+                ))}
+                {!data && <span className="placeholder">—</span>}
+              </div>
             </div>
-          </div>
 
-          <div className="expiry-control">
-            <span className="control-label">Expirations</span>
-            <div className="expiry-list">
-              {data?.expirations.map((expiration) => (
-                <label key={expiration} className={selectedExpirations.includes(expiration) ? "selected" : ""}>
-                  <input type="checkbox" checked={selectedExpirations.includes(expiration)} onChange={() => toggleExpiration(expiration)} />
-                  {shortExpiry(expiration)}
-                </label>
-              ))}
-              {!data && <span className="placeholder">—</span>}
+            <div className="refresh-control">
+              <label className="auto-control"><input type="checkbox" checked={autoRefresh} onChange={(event) => setAutoRefresh(event.target.checked)} />Auto refresh <span>60 s</span></label>
+              <button className="refresh-button" onClick={() => void loadData(symbol, selectedExpirations, false)} disabled={loading} title="Refresh data">
+                <RefreshCw className={loading ? "spin" : ""} size={16} /> Refresh
+              </button>
             </div>
-          </div>
+          </section>
+        )}
 
-          <div className="refresh-control">
-            <label className="auto-control"><input type="checkbox" checked={autoRefresh} onChange={(event) => setAutoRefresh(event.target.checked)} />Auto refresh <span>60s</span></label>
-            <button className="refresh-button" onClick={() => void loadData(symbol, selectedExpirations, false)} disabled={!connected || loading} title="Refresh data">
-              <RefreshCw className={loading ? "spin" : ""} size={14} /> Refresh
-            </button>
-          </div>
-        </section>
-
-        {error && <div className="error-row"><CircleAlert size={14} />{error}</div>}
+        {error && <div className="error-row" role="alert"><CircleAlert size={16} />{error}</div>}
 
         {data && data.data_quality.excluded_contract_count > 0 && (
           <section className="quality-alert" role="status" aria-label="Market data quality adjustment">
             <div className="quality-summary">
-              <CircleAlert size={15} />
+              <CircleAlert size={16} />
               <div>
-                <strong>FEED GREEK OUTLIER</strong>
+                <strong>Feed gamma adjustment</strong>
                 <span>
                   {data.data_quality.excluded_contract_count} {data.data_quality.excluded_contract_count === 1 ? "contract was" : "contracts were"} excluded from aggregates · reported impact {compactMoney(data.data_quality.excluded_gex)}
                 </span>
               </div>
             </div>
             <div className="quality-impact-grid">
-              <div><span>NET GEX</span><b><del>{compactMoney(data.data_quality.raw_net_gex)}</del><i>→</i>{compactMoney(data.net_gex)}</b></div>
-              <div><span>CALL GEX</span><b><del>{compactMoney(data.data_quality.raw_total_call_gex)}</del><i>→</i>{compactMoney(data.total_call_gex)}</b></div>
-              <div><span>PUT GEX</span><b><del>{compactMoney(data.data_quality.raw_total_put_gex)}</del><i>→</i>{compactMoney(data.total_put_gex)}</b></div>
-              <div><span>CALL WALL</span><b><del>{price(data.data_quality.raw_call_wall)}</del><i>→</i>{price(data.call_wall)}</b></div>
-              <div><span>PUT WALL</span><b><del>{price(data.data_quality.raw_put_wall)}</del><i>→</i>{price(data.put_wall)}</b></div>
-              <div><span>LARGEST |GEX|</span><b><del>{price(data.data_quality.raw_largest_gex_strike)}</del><i>→</i>{price(data.largest_gex_strike)}</b></div>
+              <div><span>Net GEX</span><b><del>{compactMoney(data.data_quality.raw_net_gex)}</del><i>→</i>{compactMoney(data.net_gex)}</b></div>
+              <div><span>Call GEX</span><b><del>{compactMoney(data.data_quality.raw_total_call_gex)}</del><i>→</i>{compactMoney(data.total_call_gex)}</b></div>
+              <div><span>Put GEX</span><b><del>{compactMoney(data.data_quality.raw_total_put_gex)}</del><i>→</i>{compactMoney(data.total_put_gex)}</b></div>
+              <div><span>Call wall</span><b><del>{price(data.data_quality.raw_call_wall)}</del><i>→</i>{price(data.call_wall)}</b></div>
+              <div><span>Put wall</span><b><del>{price(data.data_quality.raw_put_wall)}</del><i>→</i>{price(data.put_wall)}</b></div>
+              <div><span>Largest |GEX|</span><b><del>{price(data.data_quality.raw_largest_gex_strike)}</del><i>→</i>{price(data.largest_gex_strike)}</b></div>
             </div>
           </section>
         )}
 
         {!connected && !loading ? (
           <section className="offline-panel">
-            <span className="label">MARKET DATA</span><h1>No data feed connected</h1><p>Connect the Robinhood MCP to load equity quotes and options-chain data.</p>
-            <button className="primary-action" onClick={handleConnect} disabled={connecting}>{connecting ? <LoaderCircle className="spin" size={14} /> : <Link2 size={14} />}{connecting ? "Waiting for authorization" : "Connect Robinhood"}</button>
+            <Unplug aria-hidden="true" size={24} /><h2>No data feed connected</h2><p>Connect the Robinhood MCP to load equity quotes and options-chain data.</p>
+            <button className="primary-action" onClick={handleConnect} disabled={connecting}>{connecting ? <LoaderCircle className="spin" size={16} /> : <Link2 size={16} />}{connecting ? "Waiting for authorization" : "Connect Robinhood"}</button>
           </section>
         ) : (
           <>
-            <section className="market-strip">
+            <section className="market-strip" aria-label="Market snapshot">
               <div className="instrument-cell">
-                <div className="instrument-name"><strong>{data?.symbol ?? symbol}</strong><span>US EQUITY</span></div>
-                <div className="instrument-price">{data ? price(data.spot) : "—"}</div>
-                {data?.price_change_pct != null && <span className={data.price_change_pct >= 0 ? "change-up" : "change-down"}>{data.price_change_pct >= 0 ? "+" : ""}{data.price_change_pct.toFixed(2)}%</span>}
-                <div className="feed-meta"><span>{data?.source ?? "Loading"}</span><span>{data ? new Date(data.as_of).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—"}</span></div>
+                <div className="instrument-name"><strong>{data?.symbol ?? symbol}</strong><span>Underlying</span></div>
+                <div className="quote-line">
+                  <div className="instrument-price">{data ? price(data.spot) : "—"}</div>
+                  {data?.price_change_pct != null && <span title="Change from previous close" className={data.price_change_pct >= 0 ? "change-up" : "change-down"}>{data.price_change_pct >= 0 ? "+" : ""}{data.price_change_pct.toFixed(2)}%</span>}
+                </div>
               </div>
-              <Stat label="NET GEX" value={data ? compactMoney(data.net_gex) : "—"} tone={positiveRegime ? "positive" : "negative"} subtext="per 1% move" />
-              <Stat label="CALL GEX" value={data ? compactMoney(data.total_call_gex) : "—"} tone="positive" />
-              <Stat label="PUT GEX" value={data ? compactMoney(data.total_put_gex) : "—"} tone="negative" />
-              <Stat label="ZERO GAMMA" value={data ? price(data.zero_gamma) : "—"} subtext={data?.zero_gamma ? `${(((data.spot / data.zero_gamma) - 1) * 100).toFixed(2)}% distance` : "no crossing"} />
+              <Stat label="Net GEX" value={data ? compactMoney(data.net_gex) : "—"} tone={positiveRegime ? "positive" : "negative"} subtext="per 1% move" />
+              <Stat label="Call GEX" value={data ? compactMoney(data.total_call_gex) : "—"} />
+              <Stat label="Put GEX" value={data ? compactMoney(data.total_put_gex) : "—"} />
+              <Stat label="Zero gamma" value={data ? price(data.zero_gamma) : "—"} subtext={data?.zero_gamma ? `${(((data.spot / data.zero_gamma) - 1) * 100).toFixed(2)}% spot vs. flip` : data ? "No crossing" : undefined} />
             </section>
 
             <section className="analysis-grid">
               <article className="data-panel chart-panel">
                 <header className="panel-header">
                   <div><h2>{chartMode === "strikes" ? "Gamma exposure by strike" : chartMode === "profile" ? "Gamma exposure profile" : "Strike × expiry heatmap"}</h2></div>
-                  <div className="view-tabs">
-                    <button className={chartMode === "strikes" ? "active" : ""} onClick={() => setChartMode("strikes")}>STRIKES</button>
-                    <button className={chartMode === "profile" ? "active" : ""} onClick={() => setChartMode("profile")}>SPOT PROFILE</button>
-                    <button className={chartMode === "heatmap" ? "active" : ""} onClick={() => setChartMode("heatmap")}>HEATMAP</button>
+                  <div className="view-tabs" role="group" aria-label="Chart view">
+                    <button aria-pressed={chartMode === "strikes"} onClick={() => setChartMode("strikes")}>Strikes</button>
+                    <button aria-pressed={chartMode === "profile"} onClick={() => setChartMode("profile")}>Spot profile</button>
+                    <button aria-pressed={chartMode === "heatmap"} onClick={() => setChartMode("heatmap")}>Heatmap</button>
                   </div>
                 </header>
+                {data && chartMode !== "heatmap" && (
+                  <div className="chart-legend" aria-label="Chart legend">
+                    {chartMode === "strikes" ? (
+                      (["call", "put"] as const).map((series) => (
+                        <button
+                          key={series}
+                          aria-pressed={visibleSeries[series]}
+                          onClick={() => setVisibleSeries((current) => ({ ...current, [series]: !current[series] }))}
+                        >
+                          <i className={`${series}-key`} /> {series === "call" ? "Calls" : "Puts"}
+                        </button>
+                      ))
+                    ) : (
+                      <><span><i className="call-key" /> Net GEX</span>{data.zero_gamma != null && <span><i className="flip-key" /> Gamma flip</span>}</>
+                    )}
+                    <span className="spot-key"><i /> Spot <b>{price(data.spot)}</b></span>
+                  </div>
+                )}
                 <div className={`chart-area ${chartMode === "heatmap" ? "heatmap-mode" : ""}`}>
                   {data && chartMode === "strikes" && (
                     <Plot
                       data={[
-                        { type: "bar", name: "Call", x: displayedStrikeExposure.map((row) => row.strike), y: displayedStrikeExposure.map((row) => row.call_gex), marker: { color: CALL_COLOR }, hovertemplate: "$%{x:.2f}<br>Call %{y:$.3s}<extra></extra>" },
-                        { type: "bar", name: "Put", x: displayedStrikeExposure.map((row) => row.strike), y: displayedStrikeExposure.map((row) => row.put_gex), marker: { color: PUT_COLOR }, hovertemplate: "$%{x:.2f}<br>Put %{y:$.3s}<extra></extra>" },
+                        { type: "bar", name: "Call", visible: visibleSeries.call || "legendonly", x: displayedStrikeExposure.map((row) => row.strike), y: displayedStrikeExposure.map((row) => row.call_gex), marker: { color: CALL_COLOR }, hovertemplate: "$%{x:.2f}<br>Call %{y:$.3s}<extra></extra>" },
+                        { type: "bar", name: "Put", visible: visibleSeries.put || "legendonly", x: displayedStrikeExposure.map((row) => row.strike), y: displayedStrikeExposure.map((row) => row.put_gex), marker: { color: PUT_COLOR }, hovertemplate: "$%{x:.2f}<br>Put %{y:$.3s}<extra></extra>" },
                       ]}
-                      layout={{ autosize: true, barmode: "relative", paper_bgcolor: "transparent", plot_bgcolor: "transparent", margin: { l: 64, r: 20, t: 34, b: 48 }, font: { color: "#87909a", family: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica, Arial, sans-serif", size: 10 }, xaxis: { title: { text: "STRIKE", font: { size: 9 } }, gridcolor: GRID_COLOR, zeroline: false, tickprefix: "$" }, yaxis: { title: { text: "GEX / 1%", font: { size: 9 } }, gridcolor: GRID_COLOR, zerolinecolor: "#59616c", tickformat: "$.2s" }, legend: { orientation: "h", x: 0, y: 1.08, font: { size: 10 } }, bargap: 0.18, shapes: [{ type: "line", x0: data.spot, x1: data.spot, y0: 0, y1: 1, yref: "paper", line: { color: SPOT_COLOR, width: 1, dash: "dot" } }] }}
+                      layout={{
+                        ...chartLayout,
+                        barmode: "relative",
+                        bargap: 0.24,
+                        xaxis: { ...strikeAxis, title: { text: "Strike" } },
+                        yaxis: { ...exposureAxis, title: { text: "GEX / 1% move" } },
+                        shapes: [chartMarker(data.spot, SPOT_COLOR, "dot")],
+                      }}
                       config={plotConfig} useResizeHandler style={{ width: "100%", height: "100%" }}
                     />
                   )}
                   {data && chartMode === "profile" && (
                     <Plot
-                      data={[{ type: "scatter", mode: "lines", name: "Net GEX", x: data.gamma_profile.map((point) => point.spot), y: data.gamma_profile.map((point) => point.net_gex), line: { color: CALL_COLOR, width: 2 }, fill: "tozeroy", fillcolor: "rgba(79, 159, 232, 0.08)", hovertemplate: "$%{x:.2f}<br>%{y:$.3s}<extra></extra>" }]}
-                      layout={{ autosize: true, paper_bgcolor: "transparent", plot_bgcolor: "transparent", margin: { l: 64, r: 20, t: 34, b: 48 }, font: { color: "#87909a", family: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica, Arial, sans-serif", size: 10 }, xaxis: { title: { text: "SIMULATED SPOT", font: { size: 9 } }, gridcolor: GRID_COLOR, zeroline: false, tickprefix: "$" }, yaxis: { title: { text: "NET GEX", font: { size: 9 } }, gridcolor: GRID_COLOR, zerolinecolor: "#59616c", tickformat: "$.2s" }, showlegend: false, shapes: [{ type: "line", x0: data.spot, x1: data.spot, y0: 0, y1: 1, yref: "paper", line: { color: SPOT_COLOR, width: 1, dash: "dot" } }, ...(data.zero_gamma ? [{ type: "line" as const, x0: data.zero_gamma, x1: data.zero_gamma, y0: 0, y1: 1, yref: "paper", line: { color: PUT_COLOR, width: 1, dash: "dash" } }] : [])] }}
+                      data={[{ type: "scatter", mode: "lines", name: "Net GEX", x: data.gamma_profile.map((point) => point.spot), y: data.gamma_profile.map((point) => point.net_gex), line: { color: CALL_COLOR, width: 2 }, fill: "tozeroy", fillcolor: "rgba(97, 169, 229, 0.12)", hovertemplate: "$%{x:.2f}<br>%{y:$.3s}<extra></extra>" }]}
+                      layout={{
+                        ...chartLayout,
+                        xaxis: { ...strikeAxis, title: { text: "Simulated spot" } },
+                        yaxis: { ...exposureAxis, title: { text: "Net GEX / 1% move" } },
+                        shapes: [
+                          chartMarker(data.spot, SPOT_COLOR, "dot"),
+                          ...(data.zero_gamma != null ? [chartMarker(data.zero_gamma, PUT_COLOR, "dash")] : []),
+                        ],
+                      }}
                       config={plotConfig} useResizeHandler style={{ width: "100%", height: "100%" }}
                     />
                   )}
                   {data && chartMode === "heatmap" && (
                     <div className="heatmap-shell">
                       <div className="heatmap-key">
-                        <span>NET GEX · $ / 1% MOVE</span>
-                        <div><i className="negative" /> NEGATIVE <i className="neutral" /> LOW <i className="positive" /> POSITIVE <i className="maximum" /> MAX |NET|</div>
+                        <span>Net GEX · $ / 1% move</span>
+                        <div className="heatmap-swatches"><span><i className="negative" /> Negative</span><span><i className="neutral" /> Low</span><span><i className="positive" /> Positive</span><span><i className="maximum" /> Max Net</span></div>
                       </div>
-                      <div
-                        className="heatmap-grid heatmap-heading"
-                        style={{ gridTemplateColumns: `94px repeat(${heatmap.expirations.length}, minmax(74px, 1fr)) 104px` }}
-                      >
-                        <span>STRIKE</span>
-                        {heatmap.expirations.map((expiration) => <span key={expiration}>{shortExpiry(expiration)}</span>)}
-                        <span>NET</span>
-                      </div>
-                      <div className="heatmap-rows">
-                        {heatmap.rows.map((row) => (
-                          <div
-                            key={row.strike}
-                            className={`heatmap-grid heatmap-row ${row.isSpot ? "spot-row" : ""} ${row.isMaximum ? "maximum-row" : ""}`}
-                            style={{ gridTemplateColumns: `94px repeat(${heatmap.expirations.length}, minmax(74px, 1fr)) 104px` }}
-                          >
-                            <div className="heatmap-strike">
-                              <b>{row.strike.toFixed(2)}</b>
-                              <span className="heatmap-row-labels">
-                                {row.isSpot && <small>SPOT {data.spot.toFixed(2)}</small>}
-                                {row.isMaximum && <small className="maximum-label">MAX |NET|</small>}
-                              </span>
-                            </div>
-                            {row.values.map((value, index) => (
-                              <div
-                                key={`${row.strike}-${heatmap.expirations[index]}`}
-                                className="heatmap-cell"
-                                style={{ background: heatColor(value, heatmap.maximum) }}
-                                title={`${shortExpiry(heatmap.expirations[index])} · $${row.strike.toFixed(2)} · ${compactMoney(value)}`}
-                              >
-                                {compactMoney(value)}
-                              </div>
-                            ))}
+                      <div className="heatmap-scroll" role="region" aria-label="Strike and expiration heatmap" tabIndex={0}>
+                        <div
+                          className="heatmap-grid heatmap-heading"
+                          style={{ gridTemplateColumns: heatmapColumns }}
+                        >
+                          <span>Strike</span>
+                          {heatmap.expirations.map((expiration) => <span key={expiration}>{shortExpiry(expiration)}</span>)}
+                          <span>Net</span>
+                        </div>
+                        <div className="heatmap-rows">
+                          {heatmap.rows.map((row) => (
                             <div
-                              className={`heatmap-cell heatmap-net ${row.isMaximum ? "maximum-net" : ""}`}
-                              style={{ background: row.isMaximum ? undefined : heatColor(row.net, heatmap.maximum) }}
-                              title={`Net at $${row.strike.toFixed(2)} · ${compactMoney(row.net)}${row.isMaximum ? " · Largest absolute net GEX shown" : ""}`}
+                              key={row.strike}
+                              className={`heatmap-grid heatmap-row ${row.isSpot ? "spot-row" : ""} ${row.isMaximum ? "maximum-row" : ""}`}
+                              style={{ gridTemplateColumns: heatmapColumns }}
                             >
-                              {compactMoney(row.net)}
+                              <div className="heatmap-strike">
+                                <b>{row.strike.toFixed(2)}</b>
+                                <span className="heatmap-row-labels">
+                                  {row.isSpot && <small title={`Spot price ${price(data.spot)}`}>Spot</small>}
+                                  {row.isMaximum && <small className="maximum-label">Max Net</small>}
+                                </span>
+                              </div>
+                              {row.values.map((value, index) => (
+                                <div
+                                  key={`${row.strike}-${heatmap.expirations[index]}`}
+                                  className="heatmap-cell"
+                                  style={{ background: heatColor(value, heatmap.maximum) }}
+                                  title={`${shortExpiry(heatmap.expirations[index])} · $${row.strike.toFixed(2)} · ${compactMoney(value)}`}
+                                >
+                                  {compactMoney(value)}
+                                </div>
+                              ))}
+                              <div
+                                className={`heatmap-cell heatmap-net ${row.isMaximum ? "maximum-net" : ""}`}
+                                style={{ background: row.isMaximum ? undefined : heatColor(row.net, heatmap.maximum) }}
+                                title={`Net at $${row.strike.toFixed(2)} · ${compactMoney(row.net)}${row.isMaximum ? " · Largest absolute net GEX shown" : ""}`}
+                              >
+                                {compactMoney(row.net)}
+                              </div>
                             </div>
-                          </div>
-                        ))}
+                          ))}
+                        </div>
                       </div>
-                      <div className="heatmap-foot"><span>HIGHER COLOR INTENSITY = LARGER ABSOLUTE EXPOSURE</span><span>{heatmap.rows.length} STRIKES AROUND SPOT</span></div>
+                      <div className="heatmap-foot"><span>Stronger color indicates larger absolute exposure</span><span>{heatmap.rows.length} strikes around spot</span></div>
                     </div>
                   )}
-                  {!data && <div className="loading-state">{loading ? "LOADING EXPOSURE DATA…" : "NO DATA"}</div>}
+                  {!data && <div className="loading-state">{loading ? "Loading exposure data…" : "No exposure data"}</div>}
                 </div>
               </article>
 
@@ -458,46 +510,52 @@ export default function App() {
                     <div><span>Put wall</span><b className="put">{price(data?.put_wall ?? null)}</b></div>
                     <div><span>Largest absolute GEX</span><b>{price(data?.largest_gex_strike ?? null)}</b></div>
                     <div><span>Gamma flip</span><b>{price(data?.zero_gamma ?? null)}</b></div>
-                    <div><span>Spot</span><b className="spot">{price(data?.spot ?? null)}</b></div>
+                    <div className="spot-level"><span><i aria-hidden="true" /> Spot</span><b className="spot">{price(data?.spot ?? null)}</b></div>
                   </div>
                 </section>
                 <section className="data-panel regime-panel">
                   <header className="panel-header"><div><h2>Dealer regime</h2></div></header>
                   <div className="regime-body">
-                    <span className={`regime-status ${positiveRegime ? "positive" : "negative"}`}><i />{positiveRegime ? "POSITIVE GAMMA" : "NEGATIVE GAMMA"}</span>
-                    <p>{positiveRegime ? "Hedging flows may suppress realized volatility and pull price toward high open-interest strikes." : "Hedging flows may reinforce directional moves and increase realized volatility."}</p>
+                    {data ? (
+                      <>
+                        <span className={`regime-status ${positiveRegime ? "positive" : "negative"}`}>{positiveRegime ? "Positive gamma" : "Negative gamma"}</span>
+                        <p>{positiveRegime ? "Hedging flows may suppress realized volatility and pull price toward high open-interest strikes." : "Hedging flows may reinforce directional moves and increase realized volatility."}</p>
+                      </>
+                    ) : <p>Waiting for exposure data</p>}
                   </div>
                 </section>
               </aside>
             </section>
 
             <section className="data-panel chain-panel">
-              <header className="panel-header chain-header">
-                <div><h2>Options chain</h2><span className="record-count">{typeContractCount} {typeFilter === "call" ? "CALLS" : "PUTS"}</span></div>
+              <header className="panel-header">
+                <div><h2 id="chain-title">Options chain</h2></div>
                 <div className="chain-tools">
-                  <div className="view-tabs compact">{(["call", "put"] as const).map((item) => <button key={item} className={typeFilter === item ? "active" : ""} onClick={() => setTypeFilter(item)}>{item === "call" ? "CALLS" : "PUTS"}</button>)}</div>
+                  <div className="view-tabs" role="group" aria-label="Option type">{(["call", "put"] as const).map((item) => <button key={item} aria-pressed={typeFilter === item} onClick={() => setTypeFilter(item)}>{item === "call" ? "Calls" : "Puts"}</button>)}</div>
                   <select className="chain-expiry-select" aria-label="Chain expiration filter" value={activeChainExpiration} onChange={(event) => setChainExpiration(event.target.value)}>
-                    {data?.selected_expirations.map((expiration) => <option key={expiration} value={expiration}>{shortExpiry(expiration).toUpperCase()}</option>)}
+                    {data?.selected_expirations.map((expiration) => <option key={expiration} value={expiration}>{shortExpiry(expiration)}</option>)}
                   </select>
-                  <label className="filter-field"><Search size={12} /><input value={tableQuery} onChange={(event) => setTableQuery(event.target.value)} placeholder="FILTER" /></label>
+                  <label className="filter-field"><Search size={16} /><input value={tableQuery} onChange={(event) => setTableQuery(event.target.value)} aria-label="Filter options chain" placeholder="Filter chain" /></label>
                 </div>
               </header>
-              <div className="table-scroll">
+              <div className="table-scroll" role="region" aria-labelledby="chain-title" tabIndex={0}>
                 <table>
                   <thead><tr><th>Expiry</th><th>Type</th><th>Strike</th><th>Bid</th><th>Ask</th><th>IV</th><th>Gamma</th><th>Open interest</th><th>Volume</th><th>GEX / 1%</th></tr></thead>
                   <tbody>{visibleContracts.map((contract: ContractExposure) => (
                     <tr key={contract.id} className={contract.excluded_from_aggregates ? "excluded-contract" : ""}>
-                      <td>{shortExpiry(contract.expiration)}</td><td><span className={`type-marker ${contract.option_type}`}>{contract.option_type === "call" ? "C" : "P"}</span></td><td className="strong">${contract.strike.toFixed(2)}</td><td>${contract.bid.toFixed(2)}</td><td>${contract.ask.toFixed(2)}</td><td>{(contract.implied_volatility * 100).toFixed(1)}%</td><td className={contract.excluded_from_aggregates ? "flagged-greek" : ""} title={contract.excluded_from_aggregates ? `Model gamma ${contract.model_gamma.toFixed(6)} · feed/model difference ${contract.gamma_discrepancy_ratio?.toFixed(1) ?? "extreme"}×` : undefined}>{contract.gamma.toFixed(5)}{contract.excluded_from_aggregates && <small>FLAG</small>}</td><td>{contract.open_interest.toLocaleString()}</td><td>{contract.volume.toLocaleString()}</td><td className={contract.reported_gex >= 0 ? "number-positive" : "number-negative"} title={contract.excluded_from_aggregates ? "Reported exposure excluded from dashboard aggregates" : undefined}>{compactMoney(contract.reported_gex)}{contract.excluded_from_aggregates && <small className="excluded-label">EXCLUDED</small>}</td>
+                      <td>{shortExpiry(contract.expiration)}</td><td><span className={`type-marker ${contract.option_type}`}>{contract.option_type === "call" ? "C" : "P"}</span></td><td className="strong">${contract.strike.toFixed(2)}</td><td>${contract.bid.toFixed(2)}</td><td>${contract.ask.toFixed(2)}</td><td>{(contract.implied_volatility * 100).toFixed(1)}%</td><td className={contract.excluded_from_aggregates ? "flagged-greek" : ""} title={contract.excluded_from_aggregates ? `Model gamma ${contract.model_gamma.toFixed(6)} · feed/model difference ${contract.gamma_discrepancy_ratio?.toFixed(1) ?? "extreme"}×` : undefined}>{contract.gamma.toFixed(5)}{contract.excluded_from_aggregates && <small>Flag</small>}</td><td>{contract.open_interest.toLocaleString()}</td><td>{contract.volume.toLocaleString()}</td><td className={contract.reported_gex >= 0 ? "number-positive" : "number-negative"} title={contract.excluded_from_aggregates ? "Reported exposure excluded from dashboard aggregates" : undefined}>{compactMoney(contract.reported_gex)}{contract.excluded_from_aggregates && <small>Excluded</small>}</td>
                     </tr>
-                  ))}</tbody>
+                  ))}
+                  {visibleContracts.length === 0 && <tr><td className="empty-table" colSpan={10}>{loading ? "Loading contracts…" : "No matching contracts"}</td></tr>}
+                  </tbody>
                 </table>
               </div>
-              <footer className="panel-footer"><span>SHOWING {visibleContracts.length} / {typeContractCount} {typeFilter === "call" ? "CALLS" : "PUTS"}</span><span>{data?.calculation_note}</span></footer>
+              <footer className="panel-footer"><span>Showing {visibleContracts.length} of {typeContractCount} {typeFilter === "call" ? "calls" : "puts"}</span><span>{data?.calculation_note}</span></footer>
             </section>
           </>
         )}
       </main>
-      <footer className="app-footer"><span>GEX MONITOR / LOCAL SESSION</span><span>OPEN-INTEREST MODEL · CALLS + / PUTS −</span></footer>
+      {connected && <footer className="app-footer">Calls positive / puts negative</footer>}
     </div>
   );
 }
